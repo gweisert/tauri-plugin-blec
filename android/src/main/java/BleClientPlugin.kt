@@ -248,6 +248,27 @@ class BleClientPlugin(private val activity: Activity): Plugin(activity) {
     }
 
     @InvokeArg
+    class OpenSettingsParams() {
+        val toast_message: String = ""
+    }
+
+    @Command
+    fun open_settings(invoke: Invoke) {
+        val args = invoke.parseArgs(OpenSettingsParams::class.java)
+        val toast = args.toast_message;
+
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${activity.packageName}")
+        )
+        activity.startActivity(intent)
+        
+        if (toast.isNotEmpty()) {
+            Toast.makeText(activity, toast, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    @InvokeArg
     class CheckPermissionsParams() {
         val allowIbeacons: Boolean = false
         val askIfDenied: Boolean = false

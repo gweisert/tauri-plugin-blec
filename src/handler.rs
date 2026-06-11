@@ -358,7 +358,7 @@ impl Handler {
         info!("connecting done");
         Ok(())
     }
-
+    
     async fn connect_services(&self) -> Result<Vec<Characteristic>, Error> {
         let device = {
             let dev = self.connected_dev.lock().await;

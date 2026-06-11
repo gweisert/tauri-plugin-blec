@@ -65,3 +65,19 @@ pub fn check_permissions(ask_if_denied: bool) -> Result<bool, Error> {
     #[cfg(not(target_os = "android"))]
     return Ok(true);
 }
+
+/// Opens the app settings to allow the user to grant permissions and displays a toast with the provided message.
+/// To omit the toast, pass an empty string.
+/// # Errors
+/// Returns an error if calling the android plugin fails.
+pub fn open_settings(toast: &str) -> Result<(), Error> {
+    #[cfg(target_os = "android")]
+    {
+        Ok(android::open_settings(toast)?)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(())
+    }
+}

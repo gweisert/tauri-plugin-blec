@@ -76,6 +76,16 @@ fn on_device_callback(response: InvokeResponseBody) -> std::result::Result<(), t
     Ok(())
 }
 
+pub fn open_settings(toast_message: &str) -> std::result::Result<(), tauri::plugin::mobile::PluginInvokeError> {
+   get_handle().run_mobile_plugin::<()>(
+        "open_settings",
+        serde_json::json!({
+            "toast_message": toast_message
+        }),
+    )
+}
+
+
 pub fn check_permissions(
     ask_if_denied: bool,
 ) -> std::result::Result<bool, tauri::plugin::mobile::PluginInvokeError> {
