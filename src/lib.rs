@@ -81,3 +81,15 @@ pub fn open_settings(toast: &str) -> Result<(), Error> {
         Ok(())
     }
 }
+
+pub fn enable_bluetooth(toast: &str) -> Result<(), Error> {
+    #[cfg(target_os = "android")]
+    {
+        Ok(android::enable_bluetooth(toast)?)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(())
+    }
+}

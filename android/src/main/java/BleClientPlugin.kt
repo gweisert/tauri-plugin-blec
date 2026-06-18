@@ -78,6 +78,24 @@ class BleClientPlugin(private val activity: Activity): Plugin(activity) {
     }
 
     @Command
+    fun enable_bluetooth(invoke: Invoke) {
+        val args = invoke.parseArgs(OpenSettingsParams::class.java)
+        val toast = args.toast_message;
+
+        val maybeBtIsEnabled = client.adapterState()
+        if (maybeBtIsEnabled != null && !maybeBtIsEnabled) {
+            val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+            activity.startActivity(intent)
+
+            if (toast.isNotEmpty()) {
+                Toast.makeText(activity, toast, Toast.LENGTH_LONG).show()
+            }
+        }
+
+        invoke.resolve()
+    }
+
+    @Command
     fun events(invoke: Invoke){
         this.eventChannel = invoke.parseArgs(Channel::class.java)
         invoke.resolve()
@@ -262,7 +280,7 @@ class BleClientPlugin(private val activity: Activity): Plugin(activity) {
             Uri.parse("package:${activity.packageName}")
         )
         activity.startActivity(intent)
-        
+
         if (toast.isNotEmpty()) {
             Toast.makeText(activity, toast, Toast.LENGTH_LONG).show()
         }
@@ -322,6 +340,7 @@ class BleClientPlugin(private val activity: Activity): Plugin(activity) {
         val address: String = ""
         val mtu: Int = 517
     }
+    
     @Command
     fun request_mtu(invoke: Invoke){
         val args = invoke.parseArgs(MtuParams::class.java)
@@ -335,6 +354,19 @@ class BleClientPlugin(private val activity: Activity): Plugin(activity) {
 
     @Command
     fun adapter_state(invoke: Invoke){
-        client.adapterState(invoke);
+        val maybeBtIsEnabled = client.adapterState()
+
+        val response = JSObject()
+        if (maybeBtIsEnabled == null){
+            response.put("result","unknown")
+        } else {
+            // check if bluetooth is on
+            if (maybeBtIsEnabled) {
+                response.put("result","on")
+            } else {
+                response.put("result","off")
+            }
+        }
+        invoke.resolve(response)
     }
 }

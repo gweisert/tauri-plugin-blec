@@ -85,6 +85,14 @@ pub fn open_settings(toast_message: &str) -> std::result::Result<(), tauri::plug
     )
 }
 
+pub fn enable_bluetooth(toast_message: &str) -> std::result::Result<(), tauri::plugin::mobile::PluginInvokeError> {
+   get_handle().run_mobile_plugin::<()>(
+        "enable_bluetooth",
+        serde_json::json!({
+            "toast_message": toast_message
+        }),
+    )
+}
 
 pub fn check_permissions(
     ask_if_denied: bool,

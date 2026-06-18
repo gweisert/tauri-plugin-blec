@@ -202,7 +202,7 @@ class BleClient(private val activity: Activity, private val plugin: BleClientPlu
     }
 
     @SuppressLint("MissingPermission")
-    fun stopScan(invoke: Invoke){
+    fun stopScan(invoke: Invoke) {
         if (scanCb!=null) {
             scanner?.stopScan(scanCb!!)
             scanCb = null
@@ -210,26 +210,13 @@ class BleClient(private val activity: Activity, private val plugin: BleClientPlu
         invoke.resolve()
     }
 
-    fun adapterState(invoke: Invoke) {
-        val response = JSObject()
+    fun adapterState(): Boolean? {
         manager = getSystemService(activity, BluetoothManager::class.java)
-        if (manager == null){
-            response.put("result","unknown")
-        } else {
-            val adapter = manager?.adapter
-            if (adapter == null){
-                response.put("result","unknown")
-            } else {
-                // check if bluetooth is on
-                if (adapter.isEnabled ) {
-                    response.put("result","on")
-                } else {
-                    response.put("result","off")
-                }
-            }
+        val adapter = manager?.adapter
+        if (adapter != null){
+            return adapter.isEnabled
         }
 
-        invoke.resolve(response)
-        return
+        return null
     }
 }
