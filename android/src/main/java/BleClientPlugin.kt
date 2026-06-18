@@ -3,6 +3,7 @@ package com.plugin.blec
 
 import Peripheral
 import android.app.Activity
+import android.bluetooth.BluetoothAdapter
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -84,7 +85,7 @@ class BleClientPlugin(private val activity: Activity): Plugin(activity) {
 
         val maybeBtIsEnabled = client.adapterState()
         if (maybeBtIsEnabled != null && !maybeBtIsEnabled) {
-            val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+            val intent = Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)
             activity.startActivity(intent)
 
             if (toast.isNotEmpty()) {
