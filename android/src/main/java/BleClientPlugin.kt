@@ -2,12 +2,15 @@ package com.plugin.blec
 
 
 import Peripheral
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
 import android.widget.Toast
 import app.tauri.PermissionState
 import app.tauri.annotation.Command
@@ -139,17 +142,68 @@ class BleClientPlugin(private val activity: Activity): Plugin(activity) {
         invoke.resolve(res)
     }
 
-    @Command
-    fun is_bonded(invoke: Invoke){
-        val args = invoke.parseArgs(ConnectParams::class.java)
-        val device = this.devices[args.address]
-        val res = JSObject()
-        if (device == null){
-            res.put("result", false)
-        } else {
-            res.put("result", device.isBonded())
+    /// Resolves an address to a BluetoothDevice through the adapter, without requiring
+    /// the device to be discovered. Only safe for reading the local bond state - the
+    /// returned device has no transport information, so it must not be used to start
+    /// bonding.
+    /// Returns null if the address is not a valid MAC.
+    private fun remoteDevice(address: String): BluetoothDevice? {
+        return try {
+            client.adapter()?.getRemoteDevice(address)
+        } catch (e: IllegalArgumentException) {
+            Log.w("BleClientPlugin", "invalid bluetooth address '$address': ${e.message}")
+            null
         }
+    }
+
+    /// Returns the bond state of the given device as "none", "bonding" or "bonded".
+    /// An address that the adapter does not know is reported as "none".
+    /// The tri-state is what makes a bonding attempt that the user cancelled
+    /// distinguishable from one that is still waiting for the dialog.
+    @Command
+    @SuppressLint("MissingPermission")
+    fun bond_state(invoke: Invoke){
+        val args = invoke.parseArgs(ConnectParams::class.java)
+        val state = when (remoteDevice(args.address)?.bondState) {
+            BluetoothDevice.BOND_BONDED -> "bonded"
+            BluetoothDevice.BOND_BONDING -> "bonding"
+            else -> "none"
+        }
+        val res = JSObject()
+        res.put("result", state)
         invoke.resolve(res)
+    }
+
+    /// Starts bonding with the given device. This only triggers the bonding, it does
+    /// not wait for it to complete - the caller polls `bond_state` for that.
+    /// The device has to be discovered first: only a device coming from a scan result
+    /// is known to be a LE device, bonding a device resolved from a plain address would
+    /// run with TRANSPORT_AUTO and can end up bonding over BR/EDR.
+    @Command
+    @SuppressLint("MissingPermission")
+    fun create_bond(invoke: Invoke){
+        if (!hasBTPermissions()) {
+            invoke.reject("create_bond: Missing bluetooth permission!")
+            return
+        }
+        val args = invoke.parseArgs(ConnectParams::class.java)
+        val device = (this.devices[args.address] ?: this.connected_devices[args.address])
+            ?.bluetoothDevice()
+        if (device == null){
+            invoke.reject("create_bond: device '${args.address}' not found in discovered devices (known: ${this.devices.keys})")
+            return
+        }
+        if (device.bondState == BluetoothDevice.BOND_BONDED){
+            invoke.resolve()
+            return
+        }
+        // BOND_BONDING means a bonding attempt is already running, starting another
+        // one would just be rejected by the stack.
+        if (device.bondState == BluetoothDevice.BOND_BONDING || device.createBond()){
+            invoke.resolve()
+        } else {
+            invoke.reject("create_bond: failed to start bonding with '${args.address}', is bluetooth enabled?")
+        }
     }
 
     @Command

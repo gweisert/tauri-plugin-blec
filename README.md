@@ -119,3 +119,48 @@ handler
     .await
     .unwrap();
 ```
+
+### Bonding (Android only)
+
+Peripherals that require an encrypted link have to be bonded (paired) first. Bonding is only
+available from the backend and only on Android, other platforms return an error.
+
+The device has to be discovered before it can be bonded, `bond` runs a discovery itself if no
+devices are known yet. It does not have to be connected, Android sets up its own link for the
+pairing. Bonding shows a system dialog that the user has to confirm, so it can take a while - the
+default timeout is 60 seconds. An attempt that ends without a bond - a cancelled dialog, a device
+that refuses the pairing (for example because it is not in pairing mode) or one that is not
+reachable - is reported within a few seconds instead of waiting for the timeout.
+
+```rs
+use std::time::Duration;
+use tauri_plugin_blec::{BondHandler, BondResult};
+
+let handler = tauri_plugin_blec::get_handler().unwrap();
+
+// bond on demand, awaiting the result
+handler.bond(ADDRESS, None, BondHandler::None).await.unwrap();
+
+// or with a callback, e.g. to tell the frontend what happened
+let on_result = BondHandler::from_sync(|res| match res {
+    BondResult::Bonded => println!("bonded"),
+    BondResult::Rejected => println!("cancelled, refused or the device was not reachable"),
+    BondResult::TimedOut => println!("the pairing dialog was not answered"),
+    BondResult::Failed(e) => println!("bonding failed: {e}"),
+});
+handler
+    .bond(ADDRESS, Some(Duration::from_secs(30)), on_result)
+    .await
+    .unwrap();
+
+// check the current state without bonding
+let bonded = handler.is_bonded(ADDRESS).await.unwrap();
+
+// or let connect() bond automatically if the device is not bonded yet
+handler.set_bond_on_connect(true);
+```
+
+There is no way to remove a bond programmatically, Android has no public API for it. If a bond
+becomes stale (for example after the peripheral was reset) connecting fails with status 137
+(`GATT_CONN_TERMINATE_DUE_TO_MIC_FAILURE`) and the user has to unpair the device in the Android
+bluetooth settings.

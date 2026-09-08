@@ -210,13 +210,12 @@ class BleClient(private val activity: Activity, private val plugin: BleClientPlu
         invoke.resolve()
     }
 
-    fun adapterState(): Boolean? {
+    fun adapter(): BluetoothAdapter? {
         manager = getSystemService(activity, BluetoothManager::class.java)
-        val adapter = manager?.adapter
-        if (adapter != null){
-            return adapter.isEnabled
-        }
+        return manager?.adapter
+    }
 
-        return null
+    fun adapterState(): Boolean? {
+        return adapter()?.isEnabled
     }
 }

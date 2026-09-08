@@ -12,7 +12,7 @@ use futures::Stream;
 use once_cell::sync::{Lazy, OnceCell};
 use serde::Deserialize;
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{
     collections::{BTreeSet, HashMap},
     pin::Pin,
@@ -50,8 +50,12 @@ pub fn init<C: serde::de::DeserializeOwned>(
 
 #[derive(Debug, Clone)]
 pub struct Adapter;
-static DEVICES: Lazy<RwLock<HashMap<PeripheralId, Peripheral>>> =
+static DEVICES: Lazy<RwLock<HashMap<PeripheralId, (Peripheral, Instant)>>> =
     Lazy::new(|| RwLock::new(HashMap::new()));
+
+/// A scan result only proves the device was advertising when it arrived, and nothing removes
+/// entries before the next scan starts, so past this age they stop being reported.
+const SCAN_RESULT_TTL: Duration = Duration::from_secs(2);
 
 #[derive(serde::Deserialize)]
 struct PeripheralResult {
@@ -68,11 +72,7 @@ fn on_device_callback(response: InvokeResponseBody) -> std::result::Result<(), t
     };
     let mut devices = DEVICES.blocking_write();
     tracing::trace!("device: {device:?}");
-    if let Some(enty) = devices.get_mut(&device.id) {
-        *enty = device;
-    } else {
-        devices.insert(device.id.clone(), device);
-    }
+    devices.insert(device.id.clone(), (device, Instant::now()));
     Ok(())
 }
 
@@ -92,6 +92,38 @@ pub fn enable_bluetooth(toast_message: &str) -> std::result::Result<(), tauri::p
             "toast_message": toast_message
         }),
     )
+}
+
+/// Triggers bonding with the given device.
+/// This only starts the bonding process, it does not wait for it to complete.
+pub async fn create_bond(address: BDAddr) -> Result<()> {
+    call_plugin_with_timeout::<_, ()>("create_bond", ConnectParams { address }).await
+}
+
+/// Bond state of a device as reported by android.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BondState {
+    None,
+    Bonding,
+    Bonded,
+}
+
+/// Reads the current bond state of the given device.
+pub async fn bond_state(address: BDAddr) -> Result<BondState> {
+    let res: StringResult = call_plugin_with_timeout("bond_state", ConnectParams { address }).await?;
+    match res.result.as_str() {
+        "none" => Ok(BondState::None),
+        "bonding" => Ok(BondState::Bonding),
+        "bonded" => Ok(BondState::Bonded),
+        other => Err(btleplug::Error::RuntimeError(format!(
+            "unknown bond state: {other}"
+        ))),
+    }
+}
+
+/// Checks whether the given device is currently bonded.
+pub async fn is_bonded(address: BDAddr) -> Result<bool> {
+    Ok(bond_state(address).await? == BondState::Bonded)
 }
 
 pub fn check_permissions(
@@ -168,15 +200,23 @@ impl btleplug::api::Central for Adapter {
     }
 
     async fn peripherals(&self) -> Result<Vec<Self::Peripheral>> {
-        Ok(DEVICES.read().await.values().cloned().collect())
+        Ok(DEVICES
+            .read()
+            .await
+            .values()
+            .filter(|(_, seen)| seen.elapsed() < SCAN_RESULT_TTL)
+            .map(|(dev, _)| dev.clone())
+            .collect())
     }
 
     async fn peripheral(&self, id: &PeripheralId) -> Result<Self::Peripheral> {
+        // not age-filtered: this resolves a device to act on, which can happen long after its
+        // last advertisement
         DEVICES
             .read()
             .await
-            .get(&id)
-            .cloned()
+            .get(id)
+            .map(|(dev, _)| dev.clone())
             .ok_or(btleplug::Error::DeviceNotFound)
     }
 
@@ -327,15 +367,9 @@ struct ReadParams {
 #[async_trait::async_trait]
 impl BondingPeripheral for Peripheral {
     async fn is_bonded(&self) -> Result<bool> {
-        let res: BoolResult = get_handle()
-            .run_mobile_plugin(
-                "is_bonded",
-                ConnectParams {
-                    address: self.address,
-                },
-            )
-            .map_err(|e| btleplug::Error::RuntimeError(e.to_string()))?;
-        Ok(res.result)
+        // goes through the helper so this does not block an async worker: it is called
+        // for every device on every scan tick
+        is_bonded(self.address).await
     }
 }
 #[allow(dependency_on_unit_never_type_fallback)]

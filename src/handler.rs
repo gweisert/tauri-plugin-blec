@@ -66,6 +66,7 @@ pub struct Handler {
 
     write_timeout_in_ms: AtomicU32,
     skip_waiting_for_write_to_complete: AtomicBool,
+    bond_on_connect: AtomicBool,
 }
 
 impl Handler {
@@ -99,6 +100,166 @@ impl Handler {
     pub fn set_android_mtu_request(mtu: u16) {
         crate::android::REQUESTED_MTU.store(mtu, std::sync::atomic::Ordering::Release);
     }
+
+    /// If enabled, [`Handler::connect`] bonds with the device before connecting to it,
+    /// unless it is already bonded.
+    /// Bonding before connecting lets the stack bring up the encrypted link itself, so
+    /// service discovery and authenticated characteristics work on the first attempt.
+    /// Only supported on Android, on other platforms this has no effect.
+    pub fn set_bond_on_connect(&self, enabled: bool) {
+        self.bond_on_connect
+            .store(enabled, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Bonds with the device at the given address and waits until the bond is established.
+    ///
+    /// Like [`Handler::connect`] this discovers devices first if none are known yet, and
+    /// the device has to be discovered for bonding to work: only a device from a scan
+    /// result is known to be a LE device, bonding a device resolved from a plain address
+    /// would run with `TRANSPORT_AUTO` and can end up bonding over BR/EDR.
+    /// The device does not have to be connected, Android sets up its own link to run the
+    /// pairing.
+    ///
+    /// Bonding shows a system dialog that the user has to confirm, therefore the default
+    /// timeout is 60 seconds. An attempt that ends without a bond - a cancelled dialog, a
+    /// device that refuses the pairing or one that is not reachable - is detected within a
+    /// few seconds and does not wait for the timeout.
+    ///
+    /// The outcome is additionally reported to `on_result`, pass [`BondHandler::None`] if
+    /// it is not needed.
+    ///
+    /// Currently only supported on Android.
+    /// # Errors
+    /// Returns an error if the device is not known, if the address is invalid, if bonding
+    /// cannot be started, if the attempt ended without a bond ([`Error::BondRejected`]) or
+    /// if it did not finish within the timeout ([`Error::BondTimeout`]).
+    /// # Example
+    /// ```no_run
+    /// use tauri::async_runtime;
+    /// use tauri_plugin_blec::{BondHandler, BondResult};
+    /// async_runtime::block_on(async {
+    ///    let handler = tauri_plugin_blec::get_handler().unwrap();
+    ///    handler.bond("00:00:00:00:00:00", None, BondHandler::None).await.unwrap();
+    ///    // or reporting the outcome to a callback
+    ///    let on_result = BondHandler::from_sync(|res| match res {
+    ///        BondResult::Bonded => println!("bonded"),
+    ///        BondResult::Rejected => println!("cancelled, refused or not reachable"),
+    ///        BondResult::TimedOut => println!("the pairing dialog was not answered"),
+    ///        BondResult::Failed(e) => println!("bonding failed: {e}"),
+    ///    });
+    ///    handler.bond("00:00:00:00:00:00", None, on_result).await.unwrap();
+    /// });
+    /// ```
+    pub async fn bond(
+        &'static self,
+        address: &str,
+        timeout: Option<Duration>,
+        on_result: BondHandler,
+    ) -> Result<(), Error> {
+        let result = self.bond_inner(address, timeout).await;
+        on_result.run(BondResult::from(&result)).await;
+        result
+    }
+
+    #[allow(unused_variables)]
+    async fn bond_inner(&'static self, address: &str, timeout: Option<Duration>) -> Result<(), Error> {
+        #[cfg(target_os = "android")]
+        {
+            use crate::android::BondState;
+
+            let addr = parse_address(address)?;
+            if crate::android::bond_state(addr).await? == BondState::Bonded {
+                debug!("device {address} is already bonded");
+                return Ok(());
+            }
+            // same as connect: the device has to come from a scan result for the
+            // bonding to use the LE transport
+            if self.devices.lock().await.is_empty() {
+                self.discover(
+                    None,
+                    1000,
+                    ScanFilter::None,
+                    ALLOW_IBEACONS.load(std::sync::atomic::Ordering::Relaxed),
+                )
+                .await?;
+            }
+            let _ = self.stop_scan().await;
+            if !self.devices.lock().await.contains_key(address) {
+                return Err(Error::UnknownPeripheral(address.to_string()));
+            }
+
+            info!("bonding with {address}");
+            crate::android::create_bond(addr).await?;
+            // Android only reports the bond state, not the outcome of our request, so it
+            // is polled until the bond shows up or the attempt is over.
+            let timeout = timeout.unwrap_or(BOND_TIMEOUT);
+            let start = tokio::time::Instant::now();
+            let mut was_bonding = false;
+            loop {
+                match crate::android::bond_state(addr).await? {
+                    BondState::Bonded => {
+                        info!("bonded with {address}");
+                        return Ok(());
+                    }
+                    BondState::Bonding => was_bonding = true,
+                    // create_bond resolving means createBond() returned true, so the
+                    // attempt is running and None means it is over. The grace period
+                    // covers the first polls landing before the stack has advanced the
+                    // state, and observing Bonding ends it early. Without the grace a
+                    // refusal that completes Bonding -> None inside one poll interval
+                    // would wait out the full timeout.
+                    BondState::None if was_bonding || start.elapsed() >= BOND_START_GRACE => {
+                        return Err(Error::BondRejected(address.to_string()));
+                    }
+                    BondState::None => {}
+                }
+                if start.elapsed() >= timeout {
+                    return Err(Error::BondTimeout(address.to_string()));
+                }
+                sleep(BOND_POLL_INTERVAL).await;
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Bonding(
+            "bonding is only supported on android".to_string(),
+        ))
+    }
+
+    /// Checks if the device at the given address is bonded.
+    ///
+    /// This reads the local bond database, so the device does not have to be discovered
+    /// or connected, any known address works.
+    ///
+    /// Currently only supported on Android, other platforms always return `false`.
+    /// # Errors
+    /// Returns an error if the address is invalid or if the bond state cannot be read.
+    #[allow(unused_variables)]
+    pub async fn is_bonded(&self, address: &str) -> Result<bool, Error> {
+        #[cfg(target_os = "android")]
+        {
+            Ok(crate::android::is_bonded(parse_address(address)?).await?)
+        }
+        #[cfg(not(target_os = "android"))]
+        Ok(false)
+    }
+}
+
+/// Default time to wait for a bond to be established, the user has to confirm a system
+/// dialog in that time.
+#[cfg(target_os = "android")]
+const BOND_TIMEOUT: Duration = Duration::from_secs(60);
+#[cfg(target_os = "android")]
+const BOND_POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// Time after which a bond state of `None` counts as a failed attempt even if the
+/// intermediate `Bonding` state was never observed.
+#[cfg(target_os = "android")]
+const BOND_START_GRACE: Duration = Duration::from_secs(2);
+
+#[cfg(target_os = "android")]
+fn parse_address(address: &str) -> Result<btleplug::api::BDAddr, Error> {
+    address
+        .parse()
+        .map_err(|e| Error::Bonding(format!("invalid address {address}: {e}")))
 }
 
 async fn get_central() -> Result<Adapter, Error> {
@@ -137,6 +298,62 @@ impl OnDisconnectHandler {
 
     pub fn from_sync<F: FnOnce() + Send + 'static>(func: F) -> Self {
         OnDisconnectHandler::Sync(Box::new(func))
+    }
+}
+
+/// Outcome of a bonding operation as reported to a [`BondHandler`].
+/// [`Handler::bond`] still returns the corresponding [`Error`] to an awaiting caller,
+/// this only carries what a callback needs to tell the user what happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BondResult {
+    Bonded,
+    /// The attempt ended without a bond: the user cancelled the pairing dialog, the
+    /// device refused the pairing (e.g. because it is not in pairing mode) or it was not
+    /// reachable.
+    Rejected,
+    /// The bonding did not finish in time, usually an unanswered pairing dialog.
+    TimedOut,
+    Failed(String),
+}
+
+impl From<&Result<(), Error>> for BondResult {
+    fn from(result: &Result<(), Error>) -> Self {
+        match result {
+            Ok(()) => BondResult::Bonded,
+            Err(Error::BondRejected(_)) => BondResult::Rejected,
+            Err(Error::BondTimeout(_)) => BondResult::TimedOut,
+            Err(e) => BondResult::Failed(e.to_string()),
+        }
+    }
+}
+
+/// Callback that receives the outcome of a bonding operation, see [`Handler::bond`].
+#[allow(clippy::type_complexity)]
+pub enum BondHandler {
+    None,
+    Sync(Box<dyn FnOnce(BondResult) + Send>),
+    Async(Box<dyn FnOnce(BondResult) -> Box<dyn Future<Output = ()> + Send + Unpin> + Send>),
+}
+
+impl BondHandler {
+    async fn run(self, result: BondResult) {
+        match self {
+            BondHandler::None => {}
+            BondHandler::Sync(f) => f(result),
+            BondHandler::Async(f) => f(result).await,
+        }
+    }
+
+    pub fn from_async<F, FUTURE>(func: F) -> Self
+    where
+        F: FnOnce(BondResult) -> FUTURE + Send + 'static,
+        FUTURE: Future<Output = ()> + Send + 'static,
+    {
+        BondHandler::Async(Box::new(move |result| Box::new(Box::pin(func(result)))))
+    }
+
+    pub fn from_sync<F: FnOnce(BondResult) + Send + 'static>(func: F) -> Self {
+        BondHandler::Sync(Box::new(func))
     }
 }
 
@@ -190,6 +407,7 @@ impl Handler {
             }),
             write_timeout_in_ms: AtomicU32::new(0),
             skip_waiting_for_write_to_complete: AtomicBool::new(false),
+            bond_on_connect: AtomicBool::new(false),
         })
     }
 
@@ -316,6 +534,14 @@ impl Handler {
         }
         // cancel any running discovery
         let _ = self.stop_scan().await;
+        // bond before connecting so the stack brings up the encrypted link itself
+        #[cfg(target_os = "android")]
+        if self
+            .bond_on_connect
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            self.bond(address, None, BondHandler::None).await?;
+        }
         // connect to the given address
         // try up to 3 times before returning an error
         let mut connected = Ok(());
@@ -1027,11 +1253,17 @@ async fn filter_peripherals(discovered: &mut Vec<Peripheral>, filter: &ScanFilte
 }
 
 async fn listen_notify(dev: Option<Peripheral>, listeners: Arc<Mutex<Vec<Listener>>>) {
-    let mut stream = dev
-        .expect("no device connected")
-        .notifications()
-        .await
-        .expect("failed to get notifications stream");
+    // the peripheral is cloned when this task is spawned, but the android side drops it
+    // from its connected devices on disconnect, so a disconnect landing before the first
+    // poll makes this fail without anything being wrong
+    let stream = dev.expect("no device connected").notifications().await;
+    let mut stream = match stream {
+        Ok(stream) => stream,
+        Err(e) => {
+            debug!("notification task stopping, no notification stream: {e}");
+            return;
+        }
+    };
     while let Some(data) = stream.next().await {
         debug!(
             "notification received, listeners: {}",

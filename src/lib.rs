@@ -16,7 +16,7 @@ pub mod models;
 
 pub use error::Error;
 pub use handler::Handler;
-pub use handler::{OnDisconnectHandler, SubscriptionHandler};
+pub use handler::{BondHandler, BondResult, OnDisconnectHandler, SubscriptionHandler};
 
 pub static ALLOW_IBEACONS: AtomicBool = AtomicBool::new(false);
 
@@ -78,6 +78,7 @@ pub fn open_settings(toast: &str) -> Result<(), Error> {
 
     #[cfg(not(target_os = "android"))]
     {
+        let _ = toast;
         Ok(())
     }
 }
@@ -90,6 +91,7 @@ pub fn enable_bluetooth(toast: &str) -> Result<(), Error> {
 
     #[cfg(not(target_os = "android"))]
     {
+        let _ = toast;
         Ok(())
     }
 }

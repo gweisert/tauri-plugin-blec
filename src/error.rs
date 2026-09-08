@@ -40,6 +40,17 @@ pub enum Error {
     #[error("Timeout during execution of {0}")]
     Timeout(String),
 
+    #[error("Bonding failed: {0}")]
+    Bonding(String),
+
+    /// The bonding attempt ended without a bond: the user cancelled the pairing dialog,
+    /// the device refused the pairing or it was not reachable.
+    #[error("Bonding with {0} ended without a bond, it was cancelled, refused or the device was not reachable")]
+    BondRejected(String),
+
+    #[error("Bonding with {0} did not finish in time")]
+    BondTimeout(String),
+
     #[error("Failed to join Task: {0}")]
     JoinError(#[from] tokio::task::JoinError),
 
