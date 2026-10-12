@@ -133,8 +133,7 @@ class BleClient(private val activity: Activity, private val plugin: BleClientPlu
                 ?: throw RuntimeException("No bluetooth scanner available for adapter")
         }
 
-        // clear old devices
-        this.plugin.devices.clear()
+        // old devices are kept: a connect right after a scan starts resolves its device here
 
         var filters: ArrayList<ScanFilter?>? = null
         if (args.services.size > 0) {

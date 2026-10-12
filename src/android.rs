@@ -53,8 +53,8 @@ pub struct Adapter;
 static DEVICES: Lazy<RwLock<HashMap<PeripheralId, (Peripheral, Instant)>>> =
     Lazy::new(|| RwLock::new(HashMap::new()));
 
-/// A scan result only proves the device was advertising when it arrived, and nothing removes
-/// entries before the next scan starts, so past this age they stop being reported.
+/// A scan result only proves the device was advertising when it arrived, and entries are never
+/// removed by a scan, so past this age they stop being reported.
 const SCAN_RESULT_TTL: Duration = Duration::from_secs(2);
 
 #[derive(serde::Deserialize)]
@@ -177,7 +177,8 @@ impl btleplug::api::Central for Adapter {
             allow_ibeacons: bool,
             on_device: Channel<serde_json::Value>,
         }
-        DEVICES.write().await.clear();
+        // not cleared: a connect right after a scan starts resolves its device here, and the TTL
+        // already keeps old entries out of the results
         let on_device = Channel::new(on_device_callback);
         get_handle()
             .run_mobile_plugin::<()>(

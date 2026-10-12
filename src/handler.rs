@@ -762,26 +762,24 @@ impl Handler {
             }
         }
         let adapter = self.get_or_init_adapter().await?;
-        {
-            let mut state = self.state.lock().await;
-            // stop any ongoing scan (best-effort — scan may have already
-            // been stopped by the polling task)
-            if let Some(handle) = state.scan_task.take() {
-                handle.abort();
-                let _ = adapter.stop_scan().await;
-            }
-            // start a new scan
-            ALLOW_IBEACONS.store(allow_ibeacons, std::sync::atomic::Ordering::Release);
-            adapter
-                .start_scan(btleplug::api::ScanFilter::default())
-                .await?;
-        }
-        self.send_scan_update(true).await;
+        // the new scan task is stored under the same lock that starts the scan: a concurrent
+        // discover in between would find no task to stop, and Android rejects a second scan
         let mut state = self.state.lock().await;
+        // stop any ongoing scan (best-effort — scan may have already
+        // been stopped by the polling task)
+        if let Some(handle) = state.scan_task.take() {
+            handle.abort();
+            let _ = adapter.stop_scan().await;
+        }
+        // start a new scan
+        ALLOW_IBEACONS.store(allow_ibeacons, std::sync::atomic::Ordering::Release);
+        adapter
+            .start_scan(btleplug::api::ScanFilter::default())
+            .await?;
         let mut self_devices = self.devices.clone();
         let adapter = adapter.clone();
+        // the device map is not cleared: a connect right after a scan starts resolves its device there
         state.scan_task = Some(tokio::task::spawn(async move {
-            self_devices.lock().await.clear();
             let loops = std::cmp::max(1, timeout / 200);
             let mut devices;
             for _ in 0..loops {
@@ -806,6 +804,9 @@ impl Handler {
                 .map_err(|e| error!("Failed to stop scan: {e}"));
             self.send_scan_update(false).await;
         }));
+        // takes the state lock itself
+        drop(state);
+        self.send_scan_update(true).await;
         Ok(())
     }
 
